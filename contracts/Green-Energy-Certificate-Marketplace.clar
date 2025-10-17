@@ -196,3 +196,103 @@
         ERR-NOT-FOUND
     )
 )
+
+
+(define-data-var bundle-counter uint u0)
+
+(define-map bundles uint {
+    creator: principal,
+    owner: principal,
+    certificate-ids: (list 20 uint),
+    total-kwh: uint,
+    price: uint,
+    for-sale: bool,
+    bundle-size: uint
+})
+
+(define-map user-bundles principal (list 50 uint))
+
+(define-constant ERR-BUNDLE-LIMIT (err u405))
+(define-constant ERR-ALREADY-BUNDLED (err u406))
+
+(define-private (increment-bundle-counter)
+    (begin
+        (var-set bundle-counter (+ (var-get bundle-counter) u1))
+        (var-get bundle-counter)
+    )
+)
+
+(define-public (create-bundle (cert-ids (list 20 uint)))
+    (let ((bundle-id (increment-bundle-counter))
+          (total-kwh (fold sum-certificate-kwh cert-ids u0)))
+        (begin
+            (asserts! (> (len cert-ids) u0) ERR-INVALID-AMOUNT)
+            (asserts! (get valid (verify-ownership-all cert-ids tx-sender)) ERR-NOT-AUTHORIZED)
+            (map-set bundles bundle-id {
+                creator: tx-sender,
+                owner: tx-sender,
+                certificate-ids: cert-ids,
+                total-kwh: total-kwh,
+                price: u0,
+                for-sale: false,
+                bundle-size: (len cert-ids)
+            })
+            (ok bundle-id)
+        )
+    )
+)
+
+(define-public (list-bundle-for-sale (bundle-id uint) (price uint))
+    (let ((bundle (unwrap! (map-get? bundles bundle-id) ERR-NOT-FOUND)))
+        (asserts! (is-eq (get owner bundle) tx-sender) ERR-NOT-AUTHORIZED)
+        (asserts! (> price u0) ERR-INVALID-AMOUNT)
+        (ok (map-set bundles bundle-id (merge bundle {price: price, for-sale: true})))
+    )
+)
+
+(define-public (buy-bundle (bundle-id uint))
+    (let ((bundle (unwrap! (map-get? bundles bundle-id) ERR-NOT-FOUND))
+          (seller (get owner bundle))
+          (price (get price bundle))
+          (fee (/ (* price (var-get marketplace-fee)) u1000)))
+        (asserts! (get for-sale bundle) ERR-NOT-FOUND)
+        (asserts! (not (is-eq tx-sender seller)) ERR-NOT-AUTHORIZED)
+        (try! (stx-transfer? price tx-sender seller))
+        (try! (stx-transfer? fee tx-sender CONTRACT-OWNER))
+        (map-set bundles bundle-id (merge bundle {
+            owner: tx-sender,
+            price: u0,
+            for-sale: false
+        }))
+        (ok true)
+    )
+)
+
+(define-read-only (get-bundle (bundle-id uint))
+    (map-get? bundles bundle-id)
+)
+
+(define-read-only (get-bundle-count)
+    (var-get bundle-counter)
+)
+
+(define-private (sum-certificate-kwh (cert-id uint) (acc uint))
+    (match (map-get? certificates cert-id)
+        certificate (+ acc (get kwh-generated certificate))
+        acc
+    )
+)
+
+(define-private (verify-ownership-all (cert-ids (list 20 uint)) (owner principal))
+    (fold check-ownership cert-ids {owner: owner, valid: true})
+)
+
+(define-private (check-ownership (cert-id uint) (state {owner: principal, valid: bool}))
+    (if (get valid state)
+        (match (map-get? certificates cert-id)
+            certificate (merge state {valid: (is-eq (get owner certificate) (get owner state))})
+            (merge state {valid: false})
+        )
+        state
+    )
+)
