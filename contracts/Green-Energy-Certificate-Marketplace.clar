@@ -296,3 +296,75 @@
         state
     )
 )
+
+
+(define-data-var retirement-counter uint u0)
+
+(define-map retired-certificates uint {
+    original-owner: principal,
+    kwh-retired: uint,
+    retirement-block: uint,
+    retirement-timestamp: uint,
+    reason: (string-ascii 100)
+})
+
+(define-map user-retirement-stats principal {
+    total-certificates-retired: uint,
+    total-kwh-retired: uint,
+    total-co2-offset-kg: uint
+})
+
+(define-constant ERR-ALREADY-RETIRED (err u407))
+(define-constant ERR-CERT-FOR-SALE (err u408))
+
+(define-private (increment-retirement-counter)
+    (begin
+        (var-set retirement-counter (+ (var-get retirement-counter) u1))
+        (var-get retirement-counter)
+    )
+)
+
+(define-public (retire-certificate (cert-id uint) (reason (string-ascii 100)))
+    (let ((certificate (unwrap! (map-get? certificates cert-id) ERR-NOT-FOUND)))
+        (asserts! (is-eq (get owner certificate) tx-sender) ERR-NOT-AUTHORIZED)
+        (asserts! (not (get for-sale certificate)) ERR-CERT-FOR-SALE)
+        (asserts! (is-none (map-get? retired-certificates cert-id)) ERR-ALREADY-RETIRED)
+        (let ((kwh (get kwh-generated certificate))
+              (co2-offset (/ (* kwh u82) u100))
+              (current-stats (default-to {total-certificates-retired: u0, total-kwh-retired: u0, total-co2-offset-kg: u0} 
+                  (map-get? user-retirement-stats tx-sender))))
+            (map-set retired-certificates cert-id {
+                original-owner: tx-sender,
+                kwh-retired: kwh,
+                retirement-block: stacks-block-height,
+                retirement-timestamp: stacks-block-height,
+                reason: reason
+            })
+            (map-set user-retirement-stats tx-sender {
+                total-certificates-retired: (+ (get total-certificates-retired current-stats) u1),
+                total-kwh-retired: (+ (get total-kwh-retired current-stats) kwh),
+                total-co2-offset-kg: (+ (get total-co2-offset-kg current-stats) co2-offset)
+            })
+            (map-delete certificates cert-id)
+            (remove-certificate-from-user tx-sender cert-id)
+            (increment-retirement-counter)
+            (ok {retired: true, co2-offset-kg: co2-offset})
+        )
+    )
+)
+
+(define-read-only (get-retirement-record (cert-id uint))
+    (map-get? retired-certificates cert-id)
+)
+
+(define-read-only (get-user-retirement-stats (user principal))
+    (map-get? user-retirement-stats user)
+)
+
+(define-read-only (get-total-retirements)
+    (var-get retirement-counter)
+)
+
+(define-read-only (is-certificate-retired (cert-id uint))
+    (is-some (map-get? retired-certificates cert-id))
+)
